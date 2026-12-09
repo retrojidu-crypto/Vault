@@ -1,0 +1,8 @@
+{
+  "appId": "com.personalvault.app",
+  "appName": "Personal Digital Vault",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": false
+  }
+}

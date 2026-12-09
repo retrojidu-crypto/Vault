@@ -1,0 +1,6 @@
+{
+  "name": "Personal Digital Vault",
+  "description": "A clean, minimalist personal digital vault for managing bank details, passwords, social accounts, secret codes, and private notes locally in Demo Mode.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
