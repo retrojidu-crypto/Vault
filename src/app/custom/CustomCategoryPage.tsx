@@ -130,7 +130,9 @@ export function CustomCategoryPage({
     setForm({
       title: record.title,
       notes: record.notes,
-      recoveryContacts: record.recoveryContacts ? [...record.recoveryContacts] : [],
+      recoveryContacts: record.recoveryContacts
+        ? record.recoveryContacts.map((c) => ({ ...c }))
+        : [],
       customLines:
         record.customLines && record.customLines.length > 0
           ? record.customLines.map((l) => ({ ...l }))

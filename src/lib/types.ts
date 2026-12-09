@@ -216,7 +216,7 @@ export interface VaultStateSnapshot {
 
 export interface EncryptedVaultEnvelope {
   version: 1;
-  app: 'PersonalDigitalVault';
+  app: 'NEXVAULT' | 'PersonalDigitalVault';
   kdf: 'PBKDF2-SHA256';
   iterations: number;
   salt: string;

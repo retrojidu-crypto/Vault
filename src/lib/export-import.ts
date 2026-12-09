@@ -7,16 +7,42 @@ import {
   isValidEncryptedEnvelope,
   VaultCryptoError,
 } from './crypto';
-import type { VaultStateSnapshot } from './types';
-import { getEffectiveSocialRecoveryContacts } from './utils';
+import { normalizeVaultSnapshot } from './storage';
+import type {
+  BankRecord,
+  CardType,
+  CustomCardLine,
+  CustomCategory,
+  CustomRecord,
+  NoteRecord,
+  PasswordRecord,
+  RecoveryContact,
+  SecretCodeRecord,
+  SocialAccountRecord,
+  VaultStateSnapshot,
+} from './types';
+import { generateId, getEffectiveSocialRecoveryContacts } from './utils';
 
-export interface ExportResult {
-  savedToDocuments: boolean;
-  documentsPath?: string;
-  shared: boolean;
+export type BackupFileFormat = 'vault' | 'json' | 'txt' | 'unknown';
+
+export interface PreparedExportFile {
+  filename: string;
+  content: string;
+  mimeType: string;
+  formatLabel: string;
 }
 
-const DOCUMENTS_EXPORT_DIR = 'PersonalDigitalVault';
+export interface SaveExportResult {
+  savedToDocuments: boolean;
+  locationLabel: string;
+}
+
+export interface ShareExportResult {
+  shared: boolean;
+  cancelled?: boolean;
+}
+
+const DOCUMENTS_EXPORT_DIR = 'NEXVAULT';
 
 async function saveToDocumentsFolder(filename: string, content: string): Promise<string | null> {
   const relativePath = `${DOCUMENTS_EXPORT_DIR}/${filename}`;
@@ -52,104 +78,112 @@ async function saveToDocumentsFolder(filename: string, content: string): Promise
   }
 }
 
-async function triggerFileDownload(
-  content: string,
-  filename: string,
-  mimeType: string
-): Promise<ExportResult> {
+export async function saveExportToStorage(
+  exportFile: PreparedExportFile
+): Promise<SaveExportResult> {
   if (Capacitor.isNativePlatform()) {
-    const documentsPath = await saveToDocumentsFolder(filename, content);
-    const savedToDocuments = Boolean(documentsPath);
-
-    let shared = false;
-    try {
-      await Filesystem.writeFile({
-        path: filename,
-        data: content,
-        directory: Directory.Cache,
-        encoding: Encoding.UTF8,
-      });
-      const { uri } = await Filesystem.getUri({
-        path: filename,
-        directory: Directory.Cache,
-      });
-      await Share.share({
-        title: filename,
-        text: `Personal Digital Vault export (${filename})`,
-        url: uri,
-        dialogTitle: 'Save or share exported vault file',
-      });
-      shared = true;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message.toLowerCase() : '';
-      const userCancelled = msg.includes('cancel') || msg.includes('dismiss');
-      if (!savedToDocuments && !userCancelled) {
-        throw err;
-      }
+    const documentsPath = await saveToDocumentsFolder(exportFile.filename, exportFile.content);
+    if (!documentsPath) {
+      throw new Error('Could not save file to Documents storage.');
     }
-
-    if (!savedToDocuments && !shared) {
-      throw new Error('Could not save to Documents or open share menu.');
-    }
-
     return {
-      savedToDocuments,
-      documentsPath: documentsPath ?? undefined,
-      shared,
+      savedToDocuments: true,
+      locationLabel: documentsPath,
     };
   }
 
-  const blob = new Blob([content], { type: mimeType });
+  const blob = new Blob([exportFile.content], { type: exportFile.mimeType });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = filename;
+  link.download = exportFile.filename;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 
-  let shared = false;
-  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof File !== 'undefined') {
+  return {
+    savedToDocuments: false,
+    locationLabel: exportFile.filename,
+  };
+}
+
+export async function shareExportFile(
+  exportFile: PreparedExportFile
+): Promise<ShareExportResult> {
+  if (Capacitor.isNativePlatform()) {
     try {
-      const file = new File([content], filename, { type: mimeType });
-      if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          title: filename,
-          files: [file],
-        });
-        shared = true;
+      await Filesystem.writeFile({
+        path: exportFile.filename,
+        data: exportFile.content,
+        directory: Directory.Cache,
+        encoding: Encoding.UTF8,
+      });
+      const { uri } = await Filesystem.getUri({
+        path: exportFile.filename,
+        directory: Directory.Cache,
+      });
+      await Share.share({
+        title: exportFile.filename,
+        text: `NEXVAULT export (${exportFile.filename})`,
+        url: uri,
+        dialogTitle: 'Share exported vault file',
+      });
+      return { shared: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      if (msg.includes('cancel') || msg.includes('dismiss')) {
+        return { shared: false, cancelled: true };
       }
-    } catch {
-      // Download already succeeded; ignore share dismissal or transient activation errors on web
+      throw err;
     }
   }
 
-  return {
-    savedToDocuments: false,
-    shared,
-  };
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function' &&
+    typeof File !== 'undefined'
+  ) {
+    const file = new File([exportFile.content], exportFile.filename, { type: exportFile.mimeType });
+    if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({
+          title: exportFile.filename,
+          files: [file],
+        });
+        return { shared: true };
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return { shared: false, cancelled: true };
+        }
+        throw err;
+      }
+    }
+  }
+
+  throw new Error('Share menu is not supported in this browser. Use Save to Storage instead.');
 }
 
 function dateStamp(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-export async function exportEncryptedVaultFile(
+export async function prepareEncryptedVaultExport(
   vault: VaultStateSnapshot,
   passphrase: string
-): Promise<ExportResult> {
+): Promise<PreparedExportFile> {
   const envelope = await encryptVaultPayload(vault, passphrase);
-  return triggerFileDownload(
-    JSON.stringify(envelope, null, 2),
-    `personal-digital-vault-${dateStamp()}.vault`,
-    'application/octet-stream'
-  );
+  return {
+    filename: `nexvault-${dateStamp()}.vault`,
+    content: JSON.stringify(envelope, null, 2),
+    mimeType: 'application/octet-stream',
+    formatLabel: 'Encrypted Backup (.vault)',
+  };
 }
 
-export async function exportPlainJsonFile(vault: VaultStateSnapshot): Promise<ExportResult> {
+export function preparePlainJsonExport(vault: VaultStateSnapshot): PreparedExportFile {
   const payload = {
-    app: 'Personal Digital Vault',
+    app: 'NEXVAULT',
     exportedAt: new Date().toISOString(),
     warning: 'UNENCRYPTED EXPORT - STORE SECURELY',
     collections: {
@@ -162,20 +196,21 @@ export async function exportPlainJsonFile(vault: VaultStateSnapshot): Promise<Ex
       customRecords: vault.customRecords ?? [],
     },
   };
-  return triggerFileDownload(
-    JSON.stringify(payload, null, 2),
-    `personal-digital-vault-${dateStamp()}.json`,
-    'application/json'
-  );
+  return {
+    filename: `nexvault-${dateStamp()}.json`,
+    content: JSON.stringify(payload, null, 2),
+    mimeType: 'application/json',
+    formatLabel: 'Plain JSON (.json)',
+  };
 }
 
-export async function exportPlainTxtFile(vault: VaultStateSnapshot): Promise<ExportResult> {
+export function preparePlainTxtExport(vault: VaultStateSnapshot): PreparedExportFile {
   const lines: string[] = [];
   const hr = '------------------------------------------------------------';
   const customCategories = vault.customCategories ?? [];
   const customRecords = vault.customRecords ?? [];
 
-  lines.push('PERSONAL DIGITAL VAULT - UNENCRYPTED TEXT EXPORT');
+  lines.push('NEXVAULT - UNENCRYPTED TEXT EXPORT');
   lines.push(`Exported: ${new Date().toLocaleString()}`);
   lines.push(
     `Totals: ${vault.banks.length} Banks | ${vault.passwords.length} Passwords | ${vault.socialAccounts.length} Social | ${vault.secretCodes.length} Codes | ${vault.notes.length} Notes | ${customRecords.length} Custom`
@@ -299,11 +334,12 @@ export async function exportPlainTxtFile(vault: VaultStateSnapshot): Promise<Exp
     }
   }
 
-  return triggerFileDownload(
-    lines.join('\n'),
-    `personal-digital-vault-${dateStamp()}.txt`,
-    'text/plain;charset=utf-8'
-  );
+  return {
+    filename: `nexvault-${dateStamp()}.txt`,
+    content: lines.join('\n'),
+    mimeType: 'text/plain;charset=utf-8',
+    formatLabel: 'Readable Report (.txt)',
+  };
 }
 
 function csvCell(value: string): string {
@@ -314,7 +350,7 @@ function csvCell(value: string): string {
   return safe;
 }
 
-export async function exportPlainCsvFile(vault: VaultStateSnapshot): Promise<ExportResult> {
+export function preparePlainCsvExport(vault: VaultStateSnapshot): PreparedExportFile {
   const headers = [
     'Collection',
     'Title',
@@ -464,11 +500,78 @@ export async function exportPlainCsvFile(vault: VaultStateSnapshot): Promise<Exp
   });
 
   const csvText = rows.map((row) => row.map(csvCell).join(',')).join('\r\n');
-  return triggerFileDownload(
-    csvText,
-    `personal-digital-vault-${dateStamp()}.csv`,
-    'text/csv;charset=utf-8'
+  return {
+    filename: `nexvault-${dateStamp()}.csv`,
+    content: csvText,
+    mimeType: 'text/csv;charset=utf-8',
+    formatLabel: 'Spreadsheet (.csv)',
+  };
+}
+
+function isPlainJsonCollectionContainer(input: unknown): input is Record<string, unknown> {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return false;
+  const obj = input as Record<string, unknown>;
+  const root =
+    obj.collections && typeof obj.collections === 'object' && !Array.isArray(obj.collections)
+      ? (obj.collections as Record<string, unknown>)
+      : obj;
+
+  return (
+    Array.isArray(root.banks) ||
+    Array.isArray(root.passwords) ||
+    Array.isArray(root.socialAccounts) ||
+    Array.isArray(root.secretCodes) ||
+    Array.isArray(root.notes) ||
+    Array.isArray(root.customCategories) ||
+    Array.isArray(root.customRecords)
   );
+}
+
+const TXT_SECTION_PATTERNS = [
+  /^===\s*1\.\s*BANK DETAILS\s*===/im,
+  /^===\s*2\.\s*PASSWORD MANAGER\s*===/im,
+  /^===\s*3\.\s*SOCIAL ACCOUNTS\s*===/im,
+  /^===\s*4\.\s*SECRET CODES\s*===/im,
+  /^===\s*5\.\s*PRIVATE NOTES\s*===/im,
+  /^===\s*6\.\s*CUSTOM CATEGORIES\s*===/im,
+];
+
+function looksLikeVaultTxtExport(rawText: string): boolean {
+  if (
+    /NEXVAULT\s*-\s*UNENCRYPTED TEXT EXPORT/i.test(rawText) ||
+    /PERSONAL DIGITAL VAULT\s*-\s*UNENCRYPTED TEXT EXPORT/i.test(rawText)
+  ) {
+    return true;
+  }
+  return TXT_SECTION_PATTERNS.some((pattern) => pattern.test(rawText));
+}
+
+export function detectBackupFileFormat(rawText: string, filename = ''): BackupFileFormat {
+  const trimmed = rawText.trim();
+  if (!trimmed) return 'unknown';
+
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (isValidEncryptedEnvelope(parsed)) {
+      return 'vault';
+    }
+    if (isPlainJsonCollectionContainer(parsed)) {
+      return 'json';
+    }
+  } catch {
+    // Not JSON; check TXT format below
+  }
+
+  if (looksLikeVaultTxtExport(trimmed)) {
+    return 'txt';
+  }
+
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.vault')) return 'vault';
+  if (lower.endsWith('.json')) return 'json';
+  if (lower.endsWith('.txt')) return 'txt';
+
+  return 'unknown';
 }
 
 export async function parseAndDecryptBackupFile(
@@ -490,4 +593,609 @@ export async function parseAndDecryptBackupFile(
   }
 
   return decryptVaultEnvelope(parsed, passphrase);
+}
+
+export function parsePlainJsonBackupFile(rawText: string): VaultStateSnapshot {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new VaultCryptoError('CORRUPTED_DATA', 'The selected JSON file is not valid JSON.');
+  }
+
+  if (!isPlainJsonCollectionContainer(parsed)) {
+    throw new VaultCryptoError(
+      'CORRUPTED_DATA',
+      'Unrecognized JSON format. Expected a NEXVAULT JSON export.'
+    );
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const root =
+    obj.collections && typeof obj.collections === 'object' && !Array.isArray(obj.collections)
+      ? (obj.collections as Record<string, unknown>)
+      : obj;
+
+  const snapshot: VaultStateSnapshot = {
+    banks: Array.isArray(root.banks) ? (root.banks as BankRecord[]) : [],
+    passwords: Array.isArray(root.passwords) ? (root.passwords as PasswordRecord[]) : [],
+    socialAccounts: Array.isArray(root.socialAccounts)
+      ? (root.socialAccounts as SocialAccountRecord[])
+      : [],
+    secretCodes: Array.isArray(root.secretCodes) ? (root.secretCodes as SecretCodeRecord[]) : [],
+    notes: Array.isArray(root.notes) ? (root.notes as NoteRecord[]) : [],
+    customCategories: Array.isArray(root.customCategories)
+      ? (root.customCategories as CustomCategory[])
+      : [],
+    customRecords: Array.isArray(root.customRecords)
+      ? (root.customRecords as CustomRecord[])
+      : [],
+    activity: Array.isArray(obj.activity) ? (obj.activity as VaultStateSnapshot['activity']) : [],
+    preferences:
+      obj.preferences && typeof obj.preferences === 'object'
+        ? (obj.preferences as VaultStateSnapshot['preferences'])
+        : undefined,
+  };
+
+  return normalizeVaultSnapshot(snapshot);
+}
+
+function cleanTxtDash(value: string): string {
+  const trimmed = value.trim();
+  return trimmed === '-' ? '' : trimmed;
+}
+
+function parseHeaderLine(line: string): { primary: string; secondary: string } {
+  const withParen = line.match(/^\[\d+\]\s+(.+?)\s+\(([^()]*)\)\s*$/);
+  if (withParen) {
+    return {
+      primary: withParen[1].trim(),
+      secondary: withParen[2].trim(),
+    };
+  }
+  const simple = line.match(/^\[\d+\]\s+(.+)$/);
+  return {
+    primary: simple ? simple[1].trim() : line.trim(),
+    secondary: '',
+  };
+}
+
+function parseExtraKeyValue(
+  key: string,
+  rawValue: string,
+  recoveryContacts: RecoveryContact[],
+  customLines: CustomCardLine[]
+): void {
+  const emailMatch = key.match(/^Recovery Email(?:\s*\(([^)]+)\)|\s*#\d+)?$/i);
+  if (emailMatch) {
+    const value = cleanTxtDash(rawValue);
+    if (value) {
+      recoveryContacts.push({
+        id: generateId('rc'),
+        type: 'email',
+        ...(emailMatch[1]?.trim() ? { label: emailMatch[1].trim() } : {}),
+        value,
+      });
+    }
+    return;
+  }
+
+  const phoneMatch = key.match(/^Recovery Phone(?:\s*\(([^)]+)\)|\s*#\d+)?$/i);
+  if (phoneMatch) {
+    const value = cleanTxtDash(rawValue);
+    if (value) {
+      recoveryContacts.push({
+        id: generateId('rc'),
+        type: 'phone',
+        ...(phoneMatch[1]?.trim() ? { label: phoneMatch[1].trim() } : {}),
+        value,
+      });
+    }
+    return;
+  }
+
+  if (key || rawValue.trim()) {
+    customLines.push({
+      id: generateId('line'),
+      label: key,
+      value: rawValue.trim(),
+      showCopy: true,
+      maskValue: false,
+    });
+  }
+}
+
+function parseBankCardField(rawValue: string): {
+  cardNickname: string;
+  cardType: CardType;
+  expiry: string;
+} {
+  const trimmed = rawValue.trim();
+  if (!trimmed || trimmed === '-' || trimmed === '- (None)') {
+    return { cardNickname: '', cardType: 'None', expiry: '' };
+  }
+
+  const match = trimmed.match(/^(.*?)\s*\(([^,)]+)(?:,\s*Exp\s+([^)]+))?\)\s*$/i);
+  if (!match) {
+    return { cardNickname: cleanTxtDash(trimmed), cardType: 'None', expiry: '' };
+  }
+
+  const rawNick = cleanTxtDash(match[1]);
+  const rawType = match[2].trim();
+  const cardType: CardType =
+    rawType === 'Debit' || rawType === 'Credit' || rawType === 'Virtual' || rawType === 'None'
+      ? rawType
+      : 'None';
+  const expiry = (match[3] ?? '').trim();
+
+  return { cardNickname: rawNick, cardType, expiry };
+}
+
+function splitSectionBlocks(sectionLines: string[]): string[][] {
+  const blocks: string[][] = [];
+  let current: string[] | null = null;
+
+  for (const line of sectionLines) {
+    if (/^-{20,}$/.test(line.trim())) {
+      if (current && current.length > 0) {
+        blocks.push(current);
+      }
+      current = [];
+      continue;
+    }
+    if (current) {
+      current.push(line);
+    } else if (/^\[\d+\]\s+/.test(line.trim())) {
+      current = [line];
+    }
+  }
+
+  if (current && current.length > 0) {
+    blocks.push(current);
+  }
+
+  return blocks;
+}
+
+export function parsePlainTxtBackupFile(rawText: string): VaultStateSnapshot {
+  if (!looksLikeVaultTxtExport(rawText)) {
+    throw new VaultCryptoError(
+      'CORRUPTED_DATA',
+      'Unrecognized text export format. Expected a NEXVAULT .txt export.'
+    );
+  }
+
+  const lines = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  type SectionKey = 'banks' | 'passwords' | 'socialAccounts' | 'secretCodes' | 'notes' | 'custom';
+  const sections: Record<SectionKey, string[]> = {
+    banks: [],
+    passwords: [],
+    socialAccounts: [],
+    secretCodes: [],
+    notes: [],
+    custom: [],
+  };
+
+  let activeSection: SectionKey | null = null;
+  let foundSections = 0;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^===\s*1\.\s*BANK DETAILS\s*===/i.test(trimmed)) {
+      activeSection = 'banks';
+      foundSections += 1;
+      continue;
+    }
+    if (/^===\s*2\.\s*PASSWORD MANAGER\s*===/i.test(trimmed)) {
+      activeSection = 'passwords';
+      foundSections += 1;
+      continue;
+    }
+    if (/^===\s*3\.\s*SOCIAL ACCOUNTS\s*===/i.test(trimmed)) {
+      activeSection = 'socialAccounts';
+      foundSections += 1;
+      continue;
+    }
+    if (/^===\s*4\.\s*SECRET CODES\s*===/i.test(trimmed)) {
+      activeSection = 'secretCodes';
+      foundSections += 1;
+      continue;
+    }
+    if (/^===\s*5\.\s*PRIVATE NOTES\s*===/i.test(trimmed)) {
+      activeSection = 'notes';
+      foundSections += 1;
+      continue;
+    }
+    if (/^===\s*6\.\s*CUSTOM CATEGORIES\s*===/i.test(trimmed)) {
+      activeSection = 'custom';
+      foundSections += 1;
+      continue;
+    }
+
+    if (activeSection) {
+      sections[activeSection].push(line);
+    }
+  }
+
+  if (foundSections === 0) {
+    throw new VaultCryptoError(
+      'CORRUPTED_DATA',
+      'Could not find any NEXVAULT sections in the selected .txt file.'
+    );
+  }
+
+  const now = new Date().toISOString();
+
+  const banks: BankRecord[] = splitSectionBlocks(sections.banks).map((block) => {
+    const header = parseHeaderLine(block[0] ?? '');
+    const record: BankRecord = {
+      id: generateId('bank'),
+      bankName: header.primary || 'Untitled Bank',
+      accountHolder: '',
+      accountNumber: '',
+      accountType: header.secondary || 'Checking',
+      branch: '',
+      routingNumber: '',
+      cardNickname: '',
+      cardType: 'None',
+      expiry: '',
+      notes: '',
+      recoveryContacts: [],
+      customLines: [],
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    for (const line of block.slice(1)) {
+      const colonIdx = line.indexOf(':');
+      if (colonIdx === -1) continue;
+      const key = line.slice(0, colonIdx).trim();
+      const rawVal = line.slice(colonIdx + 1).trim();
+
+      switch (key) {
+        case 'Account Holder':
+          record.accountHolder = cleanTxtDash(rawVal);
+          break;
+        case 'Account Number':
+          record.accountNumber = cleanTxtDash(rawVal);
+          break;
+        case 'Routing Number':
+          record.routingNumber = cleanTxtDash(rawVal);
+          break;
+        case 'Branch':
+          record.branch = cleanTxtDash(rawVal);
+          break;
+        case 'Card': {
+          const parsedCard = parseBankCardField(rawVal);
+          record.cardNickname = parsedCard.cardNickname;
+          record.cardType = parsedCard.cardType;
+          record.expiry = parsedCard.expiry;
+          break;
+        }
+        case 'Notes':
+          record.notes = cleanTxtDash(rawVal);
+          break;
+        default:
+          parseExtraKeyValue(
+            key,
+            rawVal,
+            record.recoveryContacts!,
+            record.customLines!
+          );
+          break;
+      }
+    }
+
+    return record;
+  });
+
+  const passwords: PasswordRecord[] = splitSectionBlocks(sections.passwords).map((block) => {
+    const header = parseHeaderLine(block[0] ?? '');
+    const record: PasswordRecord = {
+      id: generateId('pwd'),
+      website: header.primary || 'Untitled Login',
+      url: '',
+      username: '',
+      email: '',
+      password: '',
+      category: header.secondary || 'Other',
+      notes: '',
+      recoveryContacts: [],
+      customLines: [],
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    for (const line of block.slice(1)) {
+      const colonIdx = line.indexOf(':');
+      if (colonIdx === -1) continue;
+      const key = line.slice(0, colonIdx).trim();
+      const rawVal = line.slice(colonIdx + 1).trim();
+
+      switch (key) {
+        case 'URL':
+          record.url = cleanTxtDash(rawVal);
+          break;
+        case 'Username':
+          record.username = cleanTxtDash(rawVal);
+          break;
+        case 'Email':
+          record.email = cleanTxtDash(rawVal);
+          break;
+        case 'Password':
+          record.password = rawVal;
+          break;
+        case 'Notes':
+          record.notes = cleanTxtDash(rawVal);
+          break;
+        default:
+          parseExtraKeyValue(
+            key,
+            rawVal,
+            record.recoveryContacts!,
+            record.customLines!
+          );
+          break;
+      }
+    }
+
+    return record;
+  });
+
+  const socialAccounts: SocialAccountRecord[] = splitSectionBlocks(sections.socialAccounts).map(
+    (block) => {
+      const header = parseHeaderLine(block[0] ?? '');
+      const contacts: RecoveryContact[] = [];
+      const customLines: CustomCardLine[] = [];
+      const record: SocialAccountRecord = {
+        id: generateId('soc'),
+        platform: header.primary || 'Other',
+        profileUrl: '',
+        username: header.secondary || '',
+        email: '',
+        password: '',
+        recoveryEmail: '',
+        phone: '',
+        recoveryContacts: contacts,
+        customLines,
+        notes: '',
+        pinned: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      for (const line of block.slice(1)) {
+        const colonIdx = line.indexOf(':');
+        if (colonIdx === -1) continue;
+        const key = line.slice(0, colonIdx).trim();
+        const rawVal = line.slice(colonIdx + 1).trim();
+
+        switch (key) {
+          case 'Profile URL':
+            record.profileUrl = cleanTxtDash(rawVal);
+            break;
+          case 'Email':
+            record.email = cleanTxtDash(rawVal);
+            break;
+          case 'Password':
+            record.password = rawVal;
+            break;
+          case 'Notes':
+            record.notes = cleanTxtDash(rawVal);
+            break;
+          default:
+            parseExtraKeyValue(key, rawVal, contacts, customLines);
+            break;
+        }
+      }
+
+      record.recoveryEmail = contacts.find((c) => c.type === 'email')?.value ?? '';
+      record.phone = contacts.find((c) => c.type === 'phone')?.value ?? '';
+      return record;
+    }
+  );
+
+  const secretCodes: SecretCodeRecord[] = splitSectionBlocks(sections.secretCodes).map((block) => {
+    const header = parseHeaderLine(block[0] ?? '');
+    const record: SecretCodeRecord = {
+      id: generateId('code'),
+      title: header.primary || 'Untitled Secret Code',
+      value: '',
+      category: header.secondary || '2FA Backup',
+      service: '',
+      description: '',
+      notes: '',
+      recoveryContacts: [],
+      customLines: [],
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    for (const line of block.slice(1)) {
+      const colonIdx = line.indexOf(':');
+      if (colonIdx === -1) continue;
+      const key = line.slice(0, colonIdx).trim();
+      const rawVal = line.slice(colonIdx + 1).trim();
+
+      switch (key) {
+        case 'Service':
+          record.service = cleanTxtDash(rawVal);
+          break;
+        case 'Code Value':
+          record.value = rawVal;
+          break;
+        case 'Description':
+          record.description = cleanTxtDash(rawVal);
+          break;
+        case 'Notes':
+          record.notes = cleanTxtDash(rawVal);
+          break;
+        default:
+          parseExtraKeyValue(
+            key,
+            rawVal,
+            record.recoveryContacts!,
+            record.customLines!
+          );
+          break;
+      }
+    }
+
+    return record;
+  });
+
+  const notes: NoteRecord[] = splitSectionBlocks(sections.notes).map((block) => {
+    const header = parseHeaderLine(block[0] ?? '');
+    const customLines: CustomCardLine[] = [];
+    const contentLines: string[] = [];
+    let inContent = false;
+    let tags: string[] = [];
+    let updatedAt = now;
+
+    for (const line of block.slice(1)) {
+      if (inContent) {
+        contentLines.push(line);
+        continue;
+      }
+
+      const colonIdx = line.indexOf(':');
+      if (colonIdx === -1) continue;
+      const key = line.slice(0, colonIdx).trim();
+      const rawVal = line.slice(colonIdx + 1).trim();
+
+      switch (key) {
+        case 'Tags': {
+          const cleanedTags = cleanTxtDash(rawVal);
+          tags = cleanedTags
+            ? cleanedTags
+                .split(',')
+                .map((t) => t.trim())
+                .filter(Boolean)
+            : [];
+          break;
+        }
+        case 'Updated':
+          if (rawVal && !Number.isNaN(new Date(rawVal).getTime())) {
+            updatedAt = rawVal;
+          }
+          break;
+        case 'Content':
+          inContent = true;
+          if (rawVal) contentLines.push(rawVal);
+          break;
+        default:
+          parseExtraKeyValue(key, rawVal, [], customLines);
+          break;
+      }
+    }
+
+    while (contentLines.length > 0 && contentLines[contentLines.length - 1] === '') {
+      contentLines.pop();
+    }
+
+    return {
+      id: generateId('note'),
+      title: header.primary || 'Untitled Note',
+      description: contentLines.join('\n'),
+      category: header.secondary || 'Personal',
+      tags,
+      customLines,
+      pinned: false,
+      createdAt: updatedAt,
+      updatedAt,
+    };
+  });
+
+  const customCategoriesByName = new Map<string, CustomCategory>();
+  const customRecords: CustomRecord[] = splitSectionBlocks(sections.custom).map((block) => {
+    const header = parseHeaderLine(block[0] ?? '');
+    const catName = header.secondary || 'Custom';
+    let cat = customCategoriesByName.get(catName);
+    if (!cat) {
+      cat = {
+        id: generateId('cat'),
+        name: catName,
+        icon: 'folder',
+        createdAt: now,
+      };
+      customCategoriesByName.set(catName, cat);
+    }
+
+    const recoveryContacts: RecoveryContact[] = [];
+    const customLines: CustomCardLine[] = [];
+    let recNotes = '';
+
+    for (const line of block.slice(1)) {
+      const colonIdx = line.indexOf(':');
+      if (colonIdx === -1) continue;
+      const key = line.slice(0, colonIdx).trim();
+      const rawVal = line.slice(colonIdx + 1).trim();
+
+      if (key === 'Notes') {
+        recNotes = cleanTxtDash(rawVal);
+      } else {
+        parseExtraKeyValue(key, rawVal, recoveryContacts, customLines);
+      }
+    }
+
+    return {
+      id: generateId('crec'),
+      categoryId: cat.id,
+      title: header.primary || `Untitled ${catName}`,
+      notes: recNotes,
+      recoveryContacts,
+      customLines,
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+  });
+
+  return normalizeVaultSnapshot({
+    banks,
+    passwords,
+    socialAccounts,
+    secretCodes,
+    notes,
+    customCategories: Array.from(customCategoriesByName.values()),
+    customRecords,
+    activity: [],
+  });
+}
+
+export async function restoreBackupFromText(
+  rawText: string,
+  passphrase = '',
+  filename = ''
+): Promise<{ snapshot: VaultStateSnapshot; format: 'vault' | 'json' | 'txt' }> {
+  const format = detectBackupFileFormat(rawText, filename);
+
+  if (format === 'vault') {
+    if (!passphrase) {
+      throw new VaultCryptoError(
+        'INVALID_PASSWORD',
+        'Enter the backup PIN or passphrase.'
+      );
+    }
+    const snapshot = await parseAndDecryptBackupFile(rawText, passphrase);
+    return { snapshot, format: 'vault' };
+  }
+
+  if (format === 'json') {
+    const snapshot = parsePlainJsonBackupFile(rawText);
+    return { snapshot, format: 'json' };
+  }
+
+  if (format === 'txt') {
+    const snapshot = parsePlainTxtBackupFile(rawText);
+    return { snapshot, format: 'txt' };
+  }
+
+  throw new VaultCryptoError(
+    'CORRUPTED_DATA',
+    'Unrecognized backup file. Choose a valid .vault, .json, or .txt NEXVAULT export.'
+  );
 }

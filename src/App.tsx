@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core';
 import { AnimatePresence, motion } from 'motion/react';
 import { BanksPage } from './app/banks/BanksPage';
 import { CustomCategoryPage } from './app/custom/CustomCategoryPage';
@@ -32,7 +32,6 @@ import {
 } from './lib/private-storage';
 import {
   buildActivityEntry,
-  createDemoVaultSnapshot,
   createEmptyVaultSnapshot,
   getStoredTheme,
   normalizeVaultSnapshot,
@@ -122,6 +121,19 @@ export default function App() {
       root.classList.remove('dark');
     }
     saveStoredTheme(theme);
+
+    const statusColor = theme === 'dark' ? '#080510' : '#f7f5fc';
+    document.body.style.backgroundColor = statusColor;
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', statusColor);
+    }
+
+    if (Capacitor.isNativePlatform()) {
+      void SystemBars.setStyle({
+        style: theme === 'dark' ? SystemBarsStyle.Dark : SystemBarsStyle.Light,
+      }).catch(() => {});
+    }
   }, [theme]);
 
   useEffect(() => {
@@ -150,6 +162,12 @@ export default function App() {
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
+
+  useEffect(() => {
+    if (bootState === 'unlocked' && typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, [activeRoute, bootState]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -332,7 +350,7 @@ export default function App() {
   }, [bootState, lockOnBackground, lockVault]);
 
   const handleCreateVault = useCallback(
-    async (password: string, seedDemoData: boolean) => {
+    async (password: string) => {
       let initialSnapshot: VaultStateSnapshot;
       if (legacySnapshot) {
         initialSnapshot = normalizeVaultSnapshot({
@@ -347,8 +365,6 @@ export default function App() {
             lockOnBackground: true,
           },
         });
-      } else if (seedDemoData) {
-        initialSnapshot = createDemoVaultSnapshot(theme);
       } else {
         initialSnapshot = createEmptyVaultSnapshot(theme);
       }
@@ -360,6 +376,9 @@ export default function App() {
       masterPasswordRef.current = password;
       setVault(initialSnapshot);
       setActiveRoute('dashboard');
+      if (typeof window !== 'undefined' && window.location.hash !== '#/dashboard') {
+        window.location.hash = '#/dashboard';
+      }
       setBootState('unlocked');
       notify(
         'success',
@@ -399,12 +418,12 @@ export default function App() {
   );
 
   const handleRestoreFromLockScreen = useCallback(
-    async (snapshot: VaultStateSnapshot, password: string) => {
+    async (snapshot: VaultStateSnapshot, password: string, formatLabel = '.vault backup') => {
       const normalized = normalizeVaultSnapshot(snapshot);
       const restored: VaultStateSnapshot = {
         ...normalized,
         activity: [
-          buildActivityEntry('imported', 'system', 'Restored vault from .vault backup'),
+          buildActivityEntry('imported', 'system', `Restored vault from ${formatLabel}`),
           ...normalized.activity,
         ].slice(0, 30),
         preferences: normalized.preferences ?? { theme, autoLockMinutes: 5, lockOnBackground: true },
@@ -419,6 +438,10 @@ export default function App() {
         setTheme(restored.preferences.theme);
       }
       setVault(restored);
+      setActiveRoute('dashboard');
+      if (typeof window !== 'undefined' && window.location.hash !== '#/dashboard') {
+        window.location.hash = '#/dashboard';
+      }
       setBootState('unlocked');
       notify('success', 'Backup restored', 'Your encrypted vault is unlocked.');
     },
@@ -682,17 +705,6 @@ export default function App() {
     [persistSnapshotEncrypted, theme, autoLockMinutes, lockOnBackground]
   );
 
-  const handleResetDemoData = useCallback(() => {
-    const demo = createDemoVaultSnapshot(theme);
-    demo.preferences = { theme, autoLockMinutes, lockOnBackground };
-    demo.activity = [
-      buildActivityEntry('reset', 'system', 'Sample demo dataset loaded (41 records)'),
-      ...demo.activity,
-    ].slice(0, 30);
-    setVault(demo);
-    void persistSnapshotEncrypted(demo);
-  }, [theme, autoLockMinutes, lockOnBackground, persistSnapshotEncrypted]);
-
   const handleClearAllRecords = useCallback(() => {
     const empty = createEmptyVaultSnapshot(theme);
     empty.preferences = { theme, autoLockMinutes, lockOnBackground };
@@ -701,36 +713,44 @@ export default function App() {
     void persistSnapshotEncrypted(empty);
   }, [theme, autoLockMinutes, lockOnBackground, persistSnapshotEncrypted]);
 
+  const legacyCount = legacySnapshot
+    ? legacySnapshot.banks.length +
+      legacySnapshot.passwords.length +
+      legacySnapshot.socialAccounts.length +
+      legacySnapshot.secretCodes.length +
+      legacySnapshot.notes.length
+    : 0;
+
   if (bootState === 'loading') {
     return (
-      <div className="vault-ambient-bg flex min-h-screen items-center justify-center">
+      <div className="vault-ambient-bg pt-safe pb-safe flex min-h-dvh items-center justify-center">
         <LoadingSpinner size="lg" label="Initializing encrypted vault..." />
       </div>
     );
   }
 
   if (bootState === 'setup' || bootState === 'locked' || !vault) {
-    const legacyCount = legacySnapshot
-      ? legacySnapshot.banks.length +
-        legacySnapshot.passwords.length +
-        legacySnapshot.socialAccounts.length +
-        legacySnapshot.secretCodes.length +
-        legacySnapshot.notes.length
-      : 0;
-
     return (
-      <>
-        <VaultLockScreen
-          mode={bootState === 'setup' ? 'setup' : 'unlock'}
-          legacyRecordCount={legacyCount}
-          onCreateVault={handleCreateVault}
-          onUnlockVault={handleUnlockVault}
-          onRestoreBackup={handleRestoreFromLockScreen}
-          onWipeVault={handleWipeVault}
-        />
-        <OfflineIndicator />
-        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-      </>
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={bootState}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+        >
+          <VaultLockScreen
+            mode={bootState === 'setup' ? 'setup' : 'unlock'}
+            legacyRecordCount={legacyCount}
+            onCreateVault={handleCreateVault}
+            onUnlockVault={handleUnlockVault}
+            onRestoreBackup={handleRestoreFromLockScreen}
+            onWipeVault={handleWipeVault}
+          />
+          <OfflineIndicator />
+          <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+        </motion.div>
+      </AnimatePresence>
     );
   }
 
@@ -766,7 +786,12 @@ export default function App() {
     (activeRoute.startsWith('custom:') && !activeCustomCategory);
 
   return (
-    <div className="vault-ambient-bg flex min-h-screen flex-col overflow-x-hidden text-zinc-900 dark:text-zinc-100">
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+      className="vault-ambient-bg flex min-h-dvh flex-col overflow-x-hidden text-zinc-900 dark:text-zinc-100"
+    >
       {!isHomePage && (
         <Header
           activeRoute={activeRoute}
@@ -777,14 +802,18 @@ export default function App() {
         />
       )}
 
-      <main className="mx-auto w-full max-w-3xl flex-1 px-4 py-5 pb-24 sm:px-6">
-        <AnimatePresence mode="wait">
+      <main
+        className={`mx-auto w-full max-w-3xl flex-1 px-4 py-5 pb-[calc(6rem+var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px)))] sm:px-6 ${
+          isHomePage ? 'pt-safe' : ''
+        }`}
+      >
+        <AnimatePresence mode="wait" initial={false}>
           <motion.div
             key={activeRoute}
-            initial={{ opacity: 0, y: 8 }}
+            initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
-            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
           >
             {isHomePage && <DashboardPage vault={vault} onNavigate={navigate} />}
 
@@ -1093,7 +1122,6 @@ export default function App() {
                     })
                   }
                   onImportSnapshot={handleImportSnapshot}
-                  onResetDemoData={handleResetDemoData}
                   onClearAllRecords={handleClearAllRecords}
                   onNotify={notify}
                 />
@@ -1120,8 +1148,8 @@ export default function App() {
         onSave={handleCreateCustomCategory}
       />
 
-      <OfflineIndicator />
-      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-    </div>
+      <OfflineIndicator hasBottomNav />
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} hasBottomNav />
+    </motion.div>
   );
 }

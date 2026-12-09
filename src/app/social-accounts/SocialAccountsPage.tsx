@@ -43,8 +43,8 @@ import {
   copyTextToClipboard,
   formatDateTime,
   formatSocialRecordForCopy,
-  generateDemoPassword,
   generateId,
+  generateStrongPassword,
   getEffectiveSocialRecoveryContacts,
   isValidEmail,
   isValidUrlInput,
@@ -651,7 +651,7 @@ export function SocialAccountsPage({
                   />
                   <button
                     type="button"
-                    onClick={() => setForm({ ...form, password: generateDemoPassword() })}
+                    onClick={() => setForm({ ...form, password: generateStrongPassword() })}
                     className="inline-flex items-center gap-1 text-xs font-medium text-violet-600 hover:text-violet-500 dark:text-violet-400"
                   >
                     <RefreshCw className="h-3 w-3" />

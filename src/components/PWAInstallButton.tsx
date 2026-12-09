@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
+import { AnimatePresence, motion } from 'motion/react';
 import { Download, Smartphone, X } from 'lucide-react';
+import { registerBackHandler } from '../lib/back-stack';
 import { usePWAInstall } from '../lib/usePWAInstall';
 import { cn } from '../lib/utils';
 
@@ -12,6 +14,19 @@ interface PWAInstallButtonProps {
 export function PWAInstallButton({ compact = false, className }: PWAInstallButtonProps) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+
+  useEffect(() => {
+    if (!showIOSGuide) return;
+    const unregister = registerBackHandler(() => setShowIOSGuide(false));
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowIOSGuide(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      unregister();
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showIOSGuide]);
 
   if (isInstalled || Capacitor.isNativePlatform()) {
     return null;
@@ -48,42 +63,58 @@ export function PWAInstallButton({ compact = false, className }: PWAInstallButto
           <span>{compact ? 'Install' : 'Install on iOS'}</span>
         </button>
 
-        {showIOSGuide && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-[1px]"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Install on iPhone or iPad"
-          >
-            <div className="w-full max-w-sm rounded-2xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-900">
-              <div className="flex items-start justify-between gap-3">
-                <h3 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
-                  Install on iPhone or iPad
-                </h3>
+        <AnimatePresence>
+          {showIOSGuide && (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center p-4"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Install on iPhone or iPad"
+            >
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.16 }}
+                onClick={() => setShowIOSGuide(false)}
+                className="fixed inset-0 bg-black/65 backdrop-blur-xs"
+              />
+              <motion.div
+                initial={{ opacity: 0, scale: 0.96, y: 10 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.96, y: 10 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="relative z-10 w-full max-w-sm rounded-2xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-violet-500/25 dark:bg-[#130F23]"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <h3 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                    Install on iPhone or iPad
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowIOSGuide(false)}
+                    aria-label="Close instructions"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-violet-500/15 dark:hover:text-zinc-200"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <ol className="mt-3 space-y-2 text-sm text-zinc-600 dark:text-zinc-300">
+                  <li>1. Tap the Share button in Safari&apos;s toolbar.</li>
+                  <li>2. Scroll down and tap Add to Home Screen.</li>
+                  <li>3. Open NEXVAULT directly from your home screen offline.</li>
+                </ol>
                 <button
                   type="button"
                   onClick={() => setShowIOSGuide(false)}
-                  aria-label="Close instructions"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                  className="mt-5 inline-flex h-10 w-full items-center justify-center rounded-xl bg-violet-600 text-sm font-medium text-white hover:bg-violet-500"
                 >
-                  <X className="h-4 w-4" />
+                  Done
                 </button>
-              </div>
-              <ol className="mt-3 space-y-2 text-sm text-zinc-600 dark:text-zinc-300">
-                <li>1. Tap the Share button in Safari&apos;s toolbar.</li>
-                <li>2. Scroll down and tap Add to Home Screen.</li>
-                <li>3. Open Vault directly from your home screen offline.</li>
-              </ol>
-              <button
-                type="button"
-                onClick={() => setShowIOSGuide(false)}
-                className="mt-5 inline-flex h-10 w-full items-center justify-center rounded-lg bg-zinc-900 text-sm font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-              >
-                Done
-              </button>
+              </motion.div>
             </div>
-          </div>
-        )}
+          )}
+        </AnimatePresence>
       </>
     );
   }

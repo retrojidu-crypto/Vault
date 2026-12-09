@@ -1,8 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
-  <rect width="512" height="512" rx="112" fill="#18181B" />
-  <rect x="44" y="44" width="424" height="424" rx="84" stroke="#3F3F46" stroke-width="6" />
+  <defs>
+    <linearGradient id="nexRing" x1="88" y1="88" x2="424" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F5E8FF" />
+      <stop offset="45%" stop-color="#A855F7" />
+      <stop offset="100%" stop-color="#6D28D9" />
+    </linearGradient>
+    <linearGradient id="nexLock" x1="180" y1="150" x2="332" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#C084FC" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#05020C" />
+  <circle cx="256" cy="256" r="168" stroke="url(#nexRing)" stroke-width="20" />
   <path
-    d="M256 128C214.026 128 180 162.026 180 204V232H164C150.745 232 140 242.745 140 256V360C140 373.255 150.745 384 164 384H348C361.255 384 372 373.255 372 360V256C372 242.745 361.255 232 348 232H332V204C332 162.026 297.974 128 256 128ZM212 204C212 179.699 231.699 160 256 160C280.301 160 300 179.699 300 204V232H212V204ZM256 286C267.046 286 276 294.954 276 306C276 313.51 271.859 320.052 265.74 323.465L272 346H240L246.26 323.465C240.141 320.052 236 313.51 236 306C236 294.954 244.954 286 256 286Z"
-    fill="#FAFAFA"
+    d="M256 146C222.863 146 196 172.863 196 206V232H184C172.954 232 164 240.954 164 252V334C164 345.046 172.954 354 184 354H328C339.046 354 348 345.046 348 334V252C348 240.954 339.046 232 328 232H316V206C316 172.863 289.137 146 256 146ZM222 206C222 187.222 237.222 172 256 172C274.778 172 290 187.222 290 206V232H222V206ZM256 270C265.941 270 274 278.059 274 288C274 294.756 270.278 300.641 264.775 303.719L269 322H243L247.225 303.719C241.722 300.641 238 294.756 238 288C238 278.059 246.059 270 256 270Z"
+    fill="url(#nexLock)"
   />
 </svg>

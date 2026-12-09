@@ -1,15 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   AlertTriangle,
   Database,
   Download,
+  FileCheck2,
   FileSpreadsheet,
   FileText,
   HardDrive,
   KeyRound,
   Lock,
   Moon,
-  RotateCcw,
+  Share2,
   ShieldCheck,
   Sun,
   Trash2,
@@ -23,11 +25,16 @@ import { PWAInstallButton } from '../../components/PWAInstallButton';
 import { RecordModal } from '../../components/RecordModal';
 import { VaultCryptoError } from '../../lib/crypto';
 import {
-  exportEncryptedVaultFile,
-  exportPlainCsvFile,
-  exportPlainJsonFile,
-  exportPlainTxtFile,
-  parseAndDecryptBackupFile,
+  type BackupFileFormat,
+  detectBackupFileFormat,
+  prepareEncryptedVaultExport,
+  preparePlainCsvExport,
+  preparePlainJsonExport,
+  preparePlainTxtExport,
+  type PreparedExportFile,
+  restoreBackupFromText,
+  saveExportToStorage,
+  shareExportFile,
 } from '../../lib/export-import';
 import { getStorageDiagnostics } from '../../lib/private-storage';
 import type {
@@ -52,12 +59,17 @@ interface SettingsPageProps {
   onLockVault: () => void;
   onExportLogged: (formatLabel: string) => void;
   onImportSnapshot: (snapshot: VaultStateSnapshot, label: string) => Promise<void>;
-  onResetDemoData: () => void;
   onClearAllRecords: () => void;
   onNotify: (type: 'success' | 'info' | 'error', title: string, description?: string) => void;
 }
 
 type PlainExportFormat = 'json' | 'txt' | 'csv';
+
+const RESTORE_FORMAT_LABELS: Record<Exclude<BackupFileFormat, 'unknown'>, string> = {
+  vault: 'Encrypted .vault backup',
+  json: 'Plain JSON export (.json)',
+  txt: 'Readable text export (.txt)',
+};
 
 export function SettingsPage({
   theme,
@@ -73,12 +85,10 @@ export function SettingsPage({
   onLockVault,
   onExportLogged,
   onImportSnapshot,
-  onResetDemoData,
   onClearAllRecords,
   onNotify,
 }: SettingsPageProps) {
   const [diagnostics, setDiagnostics] = useState<StorageDiagnostics | null>(null);
-  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 
   // Change Vault PIN Modal
@@ -102,14 +112,20 @@ export function SettingsPage({
   const [vaultExportError, setVaultExportError] = useState<string | null>(null);
   const [vaultExportBusy, setVaultExportBusy] = useState(false);
 
-  // Restore .vault Modal
+  // Restore Backup Modal (.vault / .json / .txt)
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [restoreFileName, setRestoreFileName] = useState('');
   const [restoreFileText, setRestoreFileText] = useState<string | null>(null);
+  const [restoreFormat, setRestoreFormat] = useState<BackupFileFormat>('unknown');
   const [restorePassphrase, setRestorePassphrase] = useState('');
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoreBusy, setRestoreBusy] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Export Ready Action Popup (Share vs Save to Storage)
+  const [pendingExport, setPendingExport] = useState<PreparedExportFile | null>(null);
+  const [exportActionBusy, setExportActionBusy] = useState<'save' | 'share' | null>(null);
+  const [exportActionError, setExportActionError] = useState<string | null>(null);
 
   useEffect(() => {
     void getStorageDiagnostics().then(setDiagnostics);
@@ -170,45 +186,24 @@ export function SettingsPage({
     }
 
     setPlainExportBusy(true);
-    onSuspendBackgroundLock(true);
     try {
+      let prepared: PreparedExportFile | null = null;
       if (plainExportFormat === 'json') {
-        const res = await exportPlainJsonFile(vault);
-        onExportLogged('Plain JSON (.json)');
-        onNotify(
-          'success',
-          'JSON exported',
-          res.documentsPath
-            ? `Saved to ${res.documentsPath}`
-            : 'Exported unencrypted JSON file.'
-        );
+        prepared = preparePlainJsonExport(vault);
       } else if (plainExportFormat === 'txt') {
-        const res = await exportPlainTxtFile(vault);
-        onExportLogged('Readable Report (.txt)');
-        onNotify(
-          'success',
-          'TXT report exported',
-          res.documentsPath
-            ? `Saved to ${res.documentsPath}`
-            : 'Exported readable text report.'
-        );
+        prepared = preparePlainTxtExport(vault);
       } else if (plainExportFormat === 'csv') {
-        const res = await exportPlainCsvFile(vault);
-        onExportLogged('Spreadsheet (.csv)');
-        onNotify(
-          'success',
-          'CSV exported',
-          res.documentsPath
-            ? `Saved to ${res.documentsPath}`
-            : 'Exported spreadsheet CSV file.'
-        );
+        prepared = preparePlainCsvExport(vault);
       }
-      setPlainExportFormat(null);
-      setExportVerifyPw('');
+      if (prepared) {
+        setPlainExportFormat(null);
+        setExportVerifyPw('');
+        setExportActionError(null);
+        setPendingExport(prepared);
+      }
     } catch {
-      setExportVerifyError('Could not export file on this device.');
+      setExportVerifyError('Could not prepare export file.');
     } finally {
-      onSuspendBackgroundLock(false);
       setPlainExportBusy(false);
     }
   };
@@ -223,21 +218,15 @@ export function SettingsPage({
         return;
       }
       setVaultExportBusy(true);
-      onSuspendBackgroundLock(true);
       try {
-        const res = await exportEncryptedVaultFile(vault, vaultExportPassphrase);
-        onExportLogged('Encrypted Backup (.vault)');
-        onNotify(
-          'success',
-          'Encrypted backup exported',
-          res.documentsPath ? `Saved to ${res.documentsPath}` : 'Saved .vault backup file.'
-        );
+        const prepared = await prepareEncryptedVaultExport(vault, vaultExportPassphrase);
         setVaultExportOpen(false);
         setVaultExportPassphrase('');
+        setExportActionError(null);
+        setPendingExport(prepared);
       } catch {
         setVaultExportError('Failed to encrypt backup file.');
       } finally {
-        onSuspendBackgroundLock(false);
         setVaultExportBusy(false);
       }
       return;
@@ -249,34 +238,80 @@ export function SettingsPage({
     }
 
     setVaultExportBusy(true);
-    onSuspendBackgroundLock(true);
     try {
-      const res = await exportEncryptedVaultFile(vault, vaultExportPassphrase);
-      onExportLogged('Encrypted Backup (.vault)');
-      onNotify(
-        'success',
-        'Encrypted backup exported',
-        res.documentsPath ? `Saved to ${res.documentsPath}` : 'Saved .vault backup file.'
-      );
+      const prepared = await prepareEncryptedVaultExport(vault, vaultExportPassphrase);
       setVaultExportOpen(false);
       setVaultExportPassphrase('');
+      setExportActionError(null);
+      setPendingExport(prepared);
     } catch {
       setVaultExportError('Failed to encrypt backup file.');
     } finally {
-      onSuspendBackgroundLock(false);
       setVaultExportBusy(false);
+    }
+  };
+
+  const handleSaveExportToStorage = async () => {
+    if (!pendingExport) return;
+    setExportActionError(null);
+    setExportActionBusy('save');
+    try {
+      const res = await saveExportToStorage(pendingExport);
+      onExportLogged(pendingExport.formatLabel);
+      onNotify(
+        'success',
+        'Saved to storage',
+        res.savedToDocuments ? `Saved to ${res.locationLabel}` : `Downloaded ${res.locationLabel}`
+      );
+      setPendingExport(null);
+    } catch (err) {
+      setExportActionError(
+        err instanceof Error ? err.message : 'Could not save file to device storage.'
+      );
+    } finally {
+      setExportActionBusy(null);
+    }
+  };
+
+  const handleSharePreparedExport = async () => {
+    if (!pendingExport) return;
+    setExportActionError(null);
+    setExportActionBusy('share');
+    onSuspendBackgroundLock(true);
+    try {
+      const res = await shareExportFile(pendingExport);
+      if (res.shared) {
+        onExportLogged(pendingExport.formatLabel);
+        onNotify('success', 'Export shared', `Shared ${pendingExport.filename}.`);
+        setPendingExport(null);
+      }
+    } catch (err) {
+      setExportActionError(
+        err instanceof Error ? err.message : 'Could not open share menu on this device.'
+      );
+    } finally {
+      onSuspendBackgroundLock(false);
+      setExportActionBusy(null);
     }
   };
 
   const handleRestoreFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     onSuspendBackgroundLock(false);
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     try {
       const text = await file.text();
+      const detected = detectBackupFileFormat(text, file.name);
       setRestoreFileText(text);
       setRestoreFileName(file.name);
-      setRestoreError(null);
+      setRestoreFormat(detected);
+      setRestorePassphrase('');
+      setRestoreError(
+        detected === 'unknown'
+          ? 'Unrecognized file format. Choose a NEXVAULT .vault, .json, or .txt backup.'
+          : null
+      );
     } catch {
       setRestoreError('Could not read the selected file.');
     }
@@ -299,28 +334,43 @@ export function SettingsPage({
     setRestoreError(null);
 
     if (!restoreFileText) {
-      setRestoreError('Select a .vault backup file first.');
+      setRestoreError('Choose a .vault, .json, or .txt file first.');
       return;
     }
-    if (!restorePassphrase) {
+    if (restoreFormat === 'unknown') {
+      setRestoreError('Unrecognized backup file. Choose a valid .vault, .json, or .txt export.');
+      return;
+    }
+    if (restoreFormat === 'vault' && !restorePassphrase) {
       setRestoreError('Enter the PIN or passphrase used to encrypt this backup.');
       return;
     }
 
     setRestoreBusy(true);
     try {
-      const decrypted = await parseAndDecryptBackupFile(restoreFileText, restorePassphrase);
-      await onImportSnapshot(decrypted, restoreFileName || 'Encrypted .vault backup');
+      const { snapshot, format } = await restoreBackupFromText(
+        restoreFileText,
+        restorePassphrase,
+        restoreFileName
+      );
+      await onImportSnapshot(snapshot, restoreFileName || `.${format} backup`);
       setRestoreOpen(false);
       setRestoreFileText(null);
       setRestoreFileName('');
+      setRestoreFormat('unknown');
       setRestorePassphrase('');
-      onNotify('success', 'Backup restored', 'Encrypted vault updated from backup.');
+      onNotify(
+        'success',
+        'Backup restored',
+        format === 'vault'
+          ? 'Encrypted vault updated from .vault backup.'
+          : `Imported records from .${format} export and encrypted with your Vault PIN.`
+      );
     } catch (err) {
       if (err instanceof VaultCryptoError) {
         setRestoreError(err.message);
       } else {
-        setRestoreError('Could not decrypt backup file.');
+        setRestoreError('Could not restore backup file.');
       }
     } finally {
       setRestoreBusy(false);
@@ -338,14 +388,19 @@ export function SettingsPage({
 
   return (
     <div className="mx-auto max-w-4xl space-y-5 sm:space-y-6">
-      <section className="rounded-2xl border border-zinc-200 bg-white p-4 sm:p-6 dark:border-violet-500/20 dark:bg-[#130F23]">
+      <motion.section
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+        className="rounded-2xl border border-zinc-200 bg-white p-4 sm:p-6 dark:border-violet-500/20 dark:bg-[#130F23]"
+      >
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
             <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
               Appearance &amp; Offline App
             </h2>
             <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-              Switch theme or install Personal Digital Vault for offline access.
+              Switch theme or install NEXVAULT for offline access.
             </p>
           </div>
 
@@ -392,9 +447,14 @@ export function SettingsPage({
             </div>
           </div>
         </div>
-      </section>
+      </motion.section>
 
-      <section className="rounded-2xl border border-zinc-200 bg-white p-4 sm:p-6 dark:border-violet-500/20 dark:bg-[#130F23]">
+      <motion.section
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.2, delay: 0.04, ease: [0.22, 1, 0.36, 1] }}
+        className="rounded-2xl border border-zinc-200 bg-white p-4 sm:p-6 dark:border-violet-500/20 dark:bg-[#130F23]"
+      >
         <div className="flex items-start justify-between gap-4 border-b border-zinc-200 pb-4 dark:border-violet-500/15">
           <div>
             <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
@@ -496,7 +556,7 @@ export function SettingsPage({
               setConfirmNewPw('');
               setPwModalOpen(true);
             }}
-            className="inline-flex h-10 items-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-medium text-white hover:bg-violet-500"
+            className="inline-flex h-10 items-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-medium text-white transition-colors hover:bg-violet-500"
           >
             <KeyRound className="h-4 w-4" />
             <span>Change Vault PIN</span>
@@ -505,23 +565,28 @@ export function SettingsPage({
           <button
             type="button"
             onClick={onLockVault}
-            className="inline-flex h-10 items-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 text-sm font-medium text-zinc-700 hover:bg-zinc-50 dark:border-violet-500/20 dark:bg-[#19142B] dark:text-zinc-200"
+            className="inline-flex h-10 items-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-violet-500/20 dark:bg-[#19142B] dark:text-zinc-200"
           >
             <Lock className="h-4 w-4" />
             <span>Lock Vault Now</span>
           </button>
         </div>
-      </section>
+      </motion.section>
 
-      <section className="rounded-2xl border border-zinc-200 bg-white p-4 sm:p-6 dark:border-violet-500/20 dark:bg-[#130F23]">
+      <motion.section
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.2, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
+        className="rounded-2xl border border-zinc-200 bg-white p-4 sm:p-6 dark:border-violet-500/20 dark:bg-[#130F23]"
+      >
         <div className="flex items-start justify-between gap-4 border-b border-zinc-200 pb-4 dark:border-violet-500/15">
           <div>
             <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
-              Export &amp; Backup
+              Export &amp; Restore
             </h2>
             <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-              Create portable encrypted <code className="font-mono text-xs">.vault</code> backups
-              or export plain <code className="font-mono text-xs">.json</code>,{' '}
+              Back up or restore with encrypted <code className="font-mono text-xs">.vault</code>{' '}
+              files, or import/export <code className="font-mono text-xs">.json</code>,{' '}
               <code className="font-mono text-xs">.txt</code>, and{' '}
               <code className="font-mono text-xs">.csv</code> files.
             </p>
@@ -532,11 +597,13 @@ export function SettingsPage({
         <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
           <div className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4 dark:border-violet-500/20 dark:bg-[#0D0A1A]">
             <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Encrypted Backup (.vault)
+              Backup &amp; Restore
             </h3>
             <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-              Recommended for moving between phones or storing safely in cloud drives. Protected
-              with AES-256-GCM.
+              Export an AES-256 encrypted <code className="font-mono">.vault</code> archive, or
+              restore any <code className="font-mono">.vault</code>,{' '}
+              <code className="font-mono">.json</code>, or{' '}
+              <code className="font-mono">.txt</code> export.
             </p>
             <div className="mt-4 flex flex-wrap gap-2.5">
               <button
@@ -547,7 +614,7 @@ export function SettingsPage({
                   setVaultExportMode('master');
                   setVaultExportOpen(true);
                 }}
-                className="inline-flex h-10 items-center gap-2 rounded-xl bg-violet-600 px-3.5 text-xs font-medium text-white hover:bg-violet-500"
+                className="inline-flex h-10 items-center gap-2 rounded-xl bg-violet-600 px-3.5 text-xs font-medium text-white transition-colors hover:bg-violet-500"
               >
                 <Download className="h-3.5 w-3.5" />
                 <span>Export .vault</span>
@@ -559,13 +626,14 @@ export function SettingsPage({
                   setRestoreError(null);
                   setRestoreFileName('');
                   setRestoreFileText(null);
+                  setRestoreFormat('unknown');
                   setRestorePassphrase('');
                   setRestoreOpen(true);
                 }}
-                className="inline-flex h-10 items-center gap-2 rounded-xl border border-zinc-200 bg-white px-3.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-violet-500/20 dark:bg-[#19142B] dark:text-zinc-200"
+                className="inline-flex h-10 items-center gap-2 rounded-xl border border-zinc-200 bg-white px-3.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-violet-500/20 dark:bg-[#19142B] dark:text-zinc-200"
               >
                 <Upload className="h-3.5 w-3.5" />
-                <span>Restore .vault</span>
+                <span>Restore Backup</span>
               </button>
             </div>
           </div>
@@ -586,7 +654,7 @@ export function SettingsPage({
                   setExportVerifyPw('');
                   setPlainExportFormat('json');
                 }}
-                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-violet-500/20 dark:bg-[#19142B] dark:text-zinc-200"
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-violet-500/20 dark:bg-[#19142B] dark:text-zinc-200"
               >
                 <Database className="h-3.5 w-3.5" />
                 <span>JSON</span>
@@ -599,7 +667,7 @@ export function SettingsPage({
                   setExportVerifyPw('');
                   setPlainExportFormat('txt');
                 }}
-                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-violet-500/20 dark:bg-[#19142B] dark:text-zinc-200"
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-violet-500/20 dark:bg-[#19142B] dark:text-zinc-200"
               >
                 <FileText className="h-3.5 w-3.5" />
                 <span>TXT</span>
@@ -612,7 +680,7 @@ export function SettingsPage({
                   setExportVerifyPw('');
                   setPlainExportFormat('csv');
                 }}
-                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-violet-500/20 dark:bg-[#19142B] dark:text-zinc-200"
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-violet-500/20 dark:bg-[#19142B] dark:text-zinc-200"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5" />
                 <span>CSV</span>
@@ -620,9 +688,14 @@ export function SettingsPage({
             </div>
           </div>
         </div>
-      </section>
+      </motion.section>
 
-      <section className="rounded-2xl border border-zinc-200 bg-white p-4 sm:p-6 dark:border-violet-500/20 dark:bg-[#130F23]">
+      <motion.section
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.2, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
+        className="rounded-2xl border border-zinc-200 bg-white p-4 sm:p-6 dark:border-violet-500/20 dark:bg-[#130F23]"
+      >
         <div className="flex items-start justify-between gap-4 border-b border-zinc-200 pb-4 dark:border-violet-500/15">
           <div>
             <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
@@ -684,24 +757,15 @@ export function SettingsPage({
         <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-zinc-100 pt-5 dark:border-violet-500/15">
           <button
             type="button"
-            onClick={() => setConfirmResetOpen(true)}
-            className="inline-flex h-10 items-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 text-sm font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-violet-500/20 dark:bg-[#19142B] dark:text-zinc-200"
-          >
-            <RotateCcw className="h-4 w-4 shrink-0" />
-            <span>Load Sample Demo Data</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => setConfirmClearOpen(true)}
             disabled={totalRecords === 0}
-            className="inline-flex h-10 items-center gap-2 rounded-xl border border-red-200 bg-white px-4 text-sm font-medium text-red-600 hover:bg-red-50 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50 dark:border-red-900/60 dark:bg-[#19142B] dark:text-red-400 dark:hover:bg-red-950/40"
+            className="inline-flex h-10 items-center gap-2 rounded-xl border border-red-200 bg-white px-4 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50 dark:border-red-900/60 dark:bg-[#19142B] dark:text-red-400 dark:hover:bg-red-950/40"
           >
             <Trash2 className="h-4 w-4 shrink-0" />
             <span>Clear All Records</span>
           </button>
         </div>
-      </section>
+      </motion.section>
 
       {/* Change Vault PIN Modal */}
       <RecordModal
@@ -792,7 +856,9 @@ export function SettingsPage({
               className="inline-flex h-10 items-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-medium text-white hover:bg-violet-500 disabled:opacity-60"
             >
               {plainExportBusy && <LoadingSpinner size="sm" />}
-              <span>Download {plainExportFormat?.toUpperCase()}</span>
+              <span>
+                {plainExportBusy ? 'Preparing...' : `Prepare ${plainExportFormat?.toUpperCase()}`}
+              </span>
             </button>
           </>
         }
@@ -845,7 +911,7 @@ export function SettingsPage({
               className="inline-flex h-10 items-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-medium text-white hover:bg-violet-500 disabled:opacity-60"
             >
               {vaultExportBusy && <LoadingSpinner size="sm" />}
-              <span>{vaultExportBusy ? 'Encrypting...' : 'Download .vault'}</span>
+              <span>{vaultExportBusy ? 'Encrypting...' : 'Create .vault'}</span>
             </button>
           </>
         }
@@ -912,12 +978,12 @@ export function SettingsPage({
         </form>
       </RecordModal>
 
-      {/* Restore .vault Backup Modal */}
+      {/* Restore Backup Modal (.vault / .json / .txt) */}
       <RecordModal
         isOpen={restoreOpen}
         onClose={() => setRestoreOpen(false)}
-        title="Restore Encrypted .vault Backup"
-        subtitle="Replaces your current vault contents with the decrypted backup."
+        title="Restore Vault Backup"
+        subtitle="Replaces your current vault contents from a .vault, .json, or .txt export."
         maxWidthClass="max-w-md"
         footer={
           <>
@@ -935,7 +1001,7 @@ export function SettingsPage({
               className="inline-flex h-10 items-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-medium text-white hover:bg-violet-500 disabled:opacity-60"
             >
               {restoreBusy && <LoadingSpinner size="sm" />}
-              <span>{restoreBusy ? 'Decrypting...' : 'Restore Backup'}</span>
+              <span>{restoreBusy ? 'Restoring...' : 'Restore Backup'}</span>
             </button>
           </>
         }
@@ -944,29 +1010,43 @@ export function SettingsPage({
           <input
             ref={restoreInputRef}
             type="file"
-            accept=".vault,application/json"
             onChange={handleRestoreFileChange}
             className="hidden"
           />
           <button
             type="button"
             onClick={openRestoreFilePicker}
-            className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-300 bg-zinc-50 px-4 text-sm font-medium text-zinc-700 hover:border-violet-400 dark:border-violet-500/30 dark:bg-[#0D0A1A] dark:text-zinc-200"
+            className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-300 bg-zinc-50 px-4 text-sm font-medium text-zinc-700 transition-colors hover:border-violet-400 dark:border-violet-500/30 dark:bg-[#0D0A1A] dark:text-zinc-200"
           >
-            <Upload className="h-4 w-4" />
+            <Upload className="h-4 w-4 shrink-0" />
             <span className="truncate">
-              {restoreFileName ? restoreFileName : 'Choose .vault file'}
+              {restoreFileName ? restoreFileName : 'Choose .vault, .json, or .txt file'}
             </span>
           </button>
 
-          <FieldWrapper label="Backup PIN or Passphrase" htmlFor="settingsRestorePw">
-            <SecretInput
-              id="settingsRestorePw"
-              value={restorePassphrase}
-              onChange={(e) => setRestorePassphrase(e.target.value)}
-              placeholder="Enter backup PIN or passphrase"
-            />
-          </FieldWrapper>
+          {restoreFileText && restoreFormat !== 'unknown' && (
+            <div className="flex items-center gap-2 rounded-xl border border-violet-200 bg-violet-50/70 px-3 py-2 text-xs font-medium text-violet-800 dark:border-violet-500/30 dark:bg-violet-500/10 dark:text-violet-200">
+              <FileCheck2 className="h-4 w-4 shrink-0" />
+              <span>Detected: {RESTORE_FORMAT_LABELS[restoreFormat]}</span>
+            </div>
+          )}
+
+          {restoreFormat === 'vault' && (
+            <FieldWrapper label="Backup PIN or Passphrase" htmlFor="settingsRestorePw">
+              <SecretInput
+                id="settingsRestorePw"
+                value={restorePassphrase}
+                onChange={(e) => setRestorePassphrase(e.target.value)}
+                placeholder="Enter backup PIN or passphrase"
+              />
+            </FieldWrapper>
+          )}
+
+          {(restoreFormat === 'json' || restoreFormat === 'txt') && (
+            <p className="rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-xs leading-relaxed text-zinc-600 dark:border-violet-500/20 dark:bg-[#0D0A1A] dark:text-zinc-400">
+              Imported records will be encrypted on this device with your current Vault PIN.
+            </p>
+          )}
 
           {restoreError && (
             <p className="text-xs text-red-600 dark:text-red-400">{restoreError}</p>
@@ -974,22 +1054,77 @@ export function SettingsPage({
         </form>
       </RecordModal>
 
-      <ConfirmDialog
-        isOpen={confirmResetOpen}
-        onClose={() => setConfirmResetOpen(false)}
-        onConfirm={() => {
-          onResetDemoData();
-          onNotify(
-            'success',
-            'Sample demo records loaded',
-            'Loaded 41 sample records into your encrypted vault.'
-          );
+      {/* Export Ready Action Modal (Save to Storage vs Share) */}
+      <RecordModal
+        isOpen={Boolean(pendingExport)}
+        onClose={() => {
+          if (!exportActionBusy) {
+            setPendingExport(null);
+            setExportActionError(null);
+          }
         }}
-        variant="neutral"
-        title="Load sample demo records?"
-        description="This replaces your current records with the 41 fictional sample records inside your encrypted vault."
-        confirmLabel="Load Sample Data"
-      />
+        title="Export Ready"
+        subtitle={
+          pendingExport
+            ? `${pendingExport.formatLabel} · ${pendingExport.filename}`
+            : undefined
+        }
+        maxWidthClass="max-w-md"
+        footer={
+          <button
+            type="button"
+            disabled={Boolean(exportActionBusy)}
+            onClick={() => {
+              setPendingExport(null);
+              setExportActionError(null);
+            }}
+            className="inline-flex h-10 items-center rounded-xl border border-zinc-200 bg-white px-4 text-sm font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-60 dark:border-violet-500/20 dark:bg-[#19142B] dark:text-zinc-200"
+          >
+            Close
+          </button>
+        }
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-zinc-600 dark:text-zinc-300">
+            Choose whether to save this file to your device&apos;s Documents storage or open the
+            share menu.
+          </p>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              disabled={Boolean(exportActionBusy)}
+              onClick={handleSaveExportToStorage}
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-medium text-white transition-colors hover:bg-violet-500 disabled:opacity-60"
+            >
+              {exportActionBusy === 'save' ? (
+                <LoadingSpinner size="sm" />
+              ) : (
+                <Download className="h-4 w-4 shrink-0" />
+              )}
+              <span>Save to Storage</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={Boolean(exportActionBusy)}
+              onClick={handleSharePreparedExport}
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 text-sm font-medium text-zinc-800 transition-colors hover:bg-zinc-50 disabled:opacity-60 dark:border-violet-500/25 dark:bg-[#19142B] dark:text-zinc-100 dark:hover:bg-[#221B3D]"
+            >
+              {exportActionBusy === 'share' ? (
+                <LoadingSpinner size="sm" />
+              ) : (
+                <Share2 className="h-4 w-4 shrink-0" />
+              )}
+              <span>Share</span>
+            </button>
+          </div>
+
+          {exportActionError && (
+            <p className="text-xs text-red-600 dark:text-red-400">{exportActionError}</p>
+          )}
+        </div>
+      </RecordModal>
 
       <ConfirmDialog
         isOpen={confirmClearOpen}

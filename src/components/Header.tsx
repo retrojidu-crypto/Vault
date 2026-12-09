@@ -11,7 +11,7 @@ interface HeaderProps {
 }
 
 const ROUTE_TITLES: Record<string, string> = {
-  dashboard: 'Vault',
+  dashboard: 'NEXVAULT',
   search: 'Search',
   pinned: 'Pinned',
   banks: 'Bank Details',
@@ -29,11 +29,11 @@ export function Header({
   primaryActionLabel,
   onPrimaryAction,
 }: HeaderProps) {
-  const title = customTitle ?? ROUTE_TITLES[activeRoute] ?? 'Vault';
+  const title = customTitle ?? ROUTE_TITLES[activeRoute] ?? 'NEXVAULT';
   const isSubPage = activeRoute !== 'dashboard';
 
   return (
-    <header className="sticky top-0 z-30 border-b border-zinc-200/80 bg-white/90 backdrop-blur-md dark:border-violet-500/15 dark:bg-[#0D0A1B]/85">
+    <header className="pt-safe sticky top-0 z-30 border-b border-zinc-200/80 bg-white/90 backdrop-blur-md dark:border-violet-500/15 dark:bg-[#0D0A1B]/85">
       <div className="mx-auto flex h-15 w-full max-w-3xl items-center justify-between gap-3 px-4 sm:px-6">
         <div className="flex min-w-0 items-center gap-2.5">
           {isSubPage && onBack && (

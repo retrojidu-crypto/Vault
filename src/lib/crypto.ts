@@ -96,7 +96,7 @@ export async function encryptVaultPayload(
 
   return {
     version: 1,
-    app: 'PersonalDigitalVault',
+    app: 'NEXVAULT',
     kdf: 'PBKDF2-SHA256',
     iterations: PBKDF2_ITERATIONS,
     salt: bytesToBase64(salt),

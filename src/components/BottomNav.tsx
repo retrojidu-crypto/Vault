@@ -117,6 +117,7 @@ export function BottomNav({
             {isHomeActive && (
               <motion.span
                 layoutId="bottom-nav-indicator"
+                transition={{ type: 'spring', stiffness: 440, damping: 34 }}
                 className="absolute bottom-1.5 h-0.5 w-7 rounded-full bg-violet-600 dark:bg-violet-400"
               />
             )}
@@ -140,6 +141,7 @@ export function BottomNav({
             {isSearchActive && (
               <motion.span
                 layoutId="bottom-nav-indicator"
+                transition={{ type: 'spring', stiffness: 440, damping: 34 }}
                 className="absolute bottom-1.5 h-0.5 w-7 rounded-full bg-violet-600 dark:bg-violet-400"
               />
             )}
@@ -187,6 +189,7 @@ export function BottomNav({
             {isPinnedActive && (
               <motion.span
                 layoutId="bottom-nav-indicator"
+                transition={{ type: 'spring', stiffness: 440, damping: 34 }}
                 className="absolute bottom-1.5 h-0.5 w-7 rounded-full bg-violet-600 dark:bg-violet-400"
               />
             )}
@@ -210,6 +213,7 @@ export function BottomNav({
             {isSettingsActive && (
               <motion.span
                 layoutId="bottom-nav-indicator"
+                transition={{ type: 'spring', stiffness: 440, damping: 34 }}
                 className="absolute bottom-1.5 h-0.5 w-7 rounded-full bg-violet-600 dark:bg-violet-400"
               />
             )}

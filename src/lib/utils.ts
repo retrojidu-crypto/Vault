@@ -128,14 +128,42 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export function generateDemoPassword(length = 16): string {
-  const randomDigits = Math.floor(10000 + Math.random() * 89999);
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$';
-  let suffix = '';
-  for (let i = 0; i < Math.max(6, length - 10); i += 1) {
-    suffix += chars[Math.floor(Math.random() * chars.length)];
+export function generateStrongPassword(length = 16): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#$%^&*-_+=?';
+  const all = upper + lower + digits + symbols;
+  const targetLength = Math.max(10, length);
+
+  const randomValues = new Uint32Array(targetLength);
+  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    window.crypto.getRandomValues(randomValues);
+  } else {
+    for (let i = 0; i < targetLength; i += 1) {
+      randomValues[i] = Math.floor(Math.random() * 0xffffffff);
+    }
   }
-  return `DEMO-${randomDigits}-${suffix}`;
+
+  const chars: string[] = [
+    upper[randomValues[0] % upper.length],
+    lower[randomValues[1] % lower.length],
+    digits[randomValues[2] % digits.length],
+    symbols[randomValues[3] % symbols.length],
+  ];
+
+  for (let i = 4; i < targetLength; i += 1) {
+    chars.push(all[randomValues[i] % all.length]);
+  }
+
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const j = randomValues[i] % (i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+
+  return chars.join('');
 }
 
 export function getCollectionLabel(collection: CollectionKey | 'system'): string {

@@ -466,7 +466,7 @@ export function NotesPage({
                 id="noteCategory"
                 ariaLabel="Note Category"
                 value={form.category}
-                presets={NOTE_CATEGORIES}
+                presets={availableCategories}
                 onChange={(val) => setForm({ ...form, category: val })}
               />
             </FieldWrapper>

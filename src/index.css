@@ -53,8 +53,12 @@
     radial-gradient(circle at 100% 95%, rgba(91, 33, 182, 0.24) 0%, transparent 45%);
 }
 
+.pt-safe {
+  padding-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+}
+
 .pb-safe {
-  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  padding-bottom: max(0.5rem, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
 }
 
 .vault-home-card-shadow {

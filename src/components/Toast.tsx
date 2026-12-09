@@ -6,13 +6,19 @@ import { cn } from '../lib/utils';
 interface ToastContainerProps {
   toasts: ToastMessage[];
   onDismiss: (id: string) => void;
+  hasBottomNav?: boolean;
 }
 
-export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
+export function ToastContainer({ toasts, onDismiss, hasBottomNav = false }: ToastContainerProps) {
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed right-4 bottom-20 z-50 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2.5 sm:right-6 lg:bottom-6"
+      className={cn(
+        'pointer-events-none fixed right-4 z-50 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2.5 sm:right-6',
+        hasBottomNav
+          ? 'bottom-[calc(4.75rem+var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px)))]'
+          : 'bottom-[calc(1.25rem+var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px)))]'
+      )}
     >
       <AnimatePresence>
         {toasts.map((toast) => {
@@ -26,11 +32,12 @@ export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
           return (
             <motion.div
               key={toast.id}
+              layout
               role="status"
               initial={{ opacity: 0, y: 12, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 8, scale: 0.96 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
               className={cn(
                 'pointer-events-auto flex items-start gap-3 rounded-2xl border bg-white p-4 shadow-xl dark:bg-[#161129]',
                 toast.type === 'success' && 'border-emerald-200 dark:border-emerald-800/60',

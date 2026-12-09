@@ -43,8 +43,8 @@ import {
   copyTextToClipboard,
   formatDateTime,
   formatPasswordRecordForCopy,
-  generateDemoPassword,
   generateId,
+  generateStrongPassword,
   isValidEmail,
   isValidUrlInput,
   maskPassword,
@@ -647,7 +647,7 @@ export function PasswordsPage({
                 />
                 <button
                   type="button"
-                  onClick={() => setForm({ ...form, password: generateDemoPassword() })}
+                  onClick={() => setForm({ ...form, password: generateStrongPassword() })}
                   className="inline-flex items-center gap-1 text-xs font-medium text-violet-600 hover:text-violet-500 dark:text-violet-400"
                 >
                   <RefreshCw className="h-3 w-3" />

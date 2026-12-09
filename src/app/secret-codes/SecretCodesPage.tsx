@@ -535,7 +535,7 @@ export function SecretCodesPage({
                 id="codeCategory"
                 ariaLabel="Secret Code Category"
                 value={form.category}
-                presets={CODE_CATEGORIES}
+                presets={availableCategories}
                 onChange={(val) => setForm({ ...form, category: val })}
               />
             </FieldWrapper>
