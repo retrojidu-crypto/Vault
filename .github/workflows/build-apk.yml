@@ -70,11 +70,74 @@ jobs:
             fs.writeFileSync(manifestPath, xml, "utf8");
           '
 
+      - name: Configure Gradle Maven Central mirror
+        run: |
+          node -e '
+            const fs = require("fs");
+            const os = require("os");
+            const path = require("path");
+
+            const gradleDir = path.join(os.homedir(), ".gradle");
+            const initDir = path.join(gradleDir, "init.d");
+            fs.mkdirSync(initDir, { recursive: true });
+
+            const initScript = `gradle.beforeSettings { settings ->
+              settings.pluginManagement {
+                  repositories {
+                      maven { url = "https://maven-central.storage-download.googleapis.com/maven2/" }
+                      google()
+                      mavenCentral()
+                      gradlePluginPortal()
+                  }
+              }
+          }
+
+          gradle.allprojects { proj ->
+              proj.buildscript {
+                  repositories {
+                      maven { url = "https://maven-central.storage-download.googleapis.com/maven2/" }
+                      google()
+                      mavenCentral()
+                  }
+              }
+              proj.repositories {
+                  maven { url = "https://maven-central.storage-download.googleapis.com/maven2/" }
+                  google()
+                  mavenCentral()
+              }
+          }
+          `;
+            fs.writeFileSync(path.join(initDir, "maven-mirror.gradle"), initScript, "utf8");
+
+            const propsPath = path.join(gradleDir, "gradle.properties");
+            const existingProps = fs.existsSync(propsPath) ? fs.readFileSync(propsPath, "utf8") : "";
+            const extraProps = [
+              "systemProp.org.gradle.internal.http.connectionTimeout=120000",
+              "systemProp.org.gradle.internal.http.socketTimeout=120000"
+            ].join("\n") + "\n";
+            fs.writeFileSync(propsPath, existingProps + "\n" + extraProps, "utf8");
+
+            const buildGradle = "android/build.gradle";
+            if (fs.existsSync(buildGradle)) {
+              let content = fs.readFileSync(buildGradle, "utf8");
+              const mirror = "maven { url \"https://maven-central.storage-download.googleapis.com/maven2/\" }";
+              if (!content.includes("maven-central.storage-download.googleapis.com")) {
+                content = content.replace(/repositories\s*\{/g, "repositories {\n        " + mirror);
+                fs.writeFileSync(buildGradle, content, "utf8");
+              }
+            }
+          '
+
+      - name: Verify Maven Central mirror
+        run: |
+          curl --retry 5 --retry-all-errors --fail --location --head \
+            https://maven-central.storage-download.googleapis.com/maven2/com/google/protobuf/protobuf-java/3.25.5/protobuf-java-3.25.5.pom
+
       - name: Build Debug APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --refresh-dependencies --stacktrace
 
       - name: Rename and stage APK
         run: |
